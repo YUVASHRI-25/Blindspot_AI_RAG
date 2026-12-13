@@ -11,8 +11,8 @@
    - Extracts section/page-aware text and splits at word/newline boundaries with configurable overlap.
 
 2. **Dual Persistence Layer**
-   - **SQLite (`backend/data/blindspot.db`, `backend/app/db.py`):** Stores workspaces, document metadata, extracted entity/dependency graphs (`GraphNode`, `GraphEdge`), and detected blind spots (`BlindSpotRecord`) with WAL mode enabled.
-   - **ChromaDB (`backend/data/chroma/`, `backend/app/services/vector_store.py`):** Stores chunk text and `gemini-embedding-001` vector embeddings partitioned by `workspace_id`.
+   - **SQLite (`backend/data/blindspot.db`, `backend/app/db.py`):** Stores workspaces, document metadata, extracted entity/dependency graphs (`GraphNode`, `GraphEdge`), and detected blind spots (`BlindSpotRecord`) with WAL mode and per-selection (`selection_key`) persistence.
+   - **ChromaDB (`backend/data/chroma/`, `backend/app/services/vector_store.py`):** Stores chunk text and `gemini-embedding-001` vector embeddings partitioned by `workspace_id` and filterable by `document_ids`.
 
 3. **4-Stage BlindSpot Discovery Engine (`backend/app/services/blindspot_engine.py`)**
    - **Stage 1 — Entity & Dependency Extraction:** Extracts domain-agnostic entities and relationships across all documents in a workspace.
@@ -25,7 +25,7 @@
    - Exports a Markdown engineering audit report (`GET /api/workspaces/{id}/export`).
 
 5. **React + TypeScript Frontend (`frontend/`)**
-   - **Documents & Ingestion:** Workspace management and drag-and-drop multi-file uploader.
+   - **Documents & Ingestion:** Workspace management, drag-and-drop multi-file uploader, and per-document checkboxes to scope analysis & Q&A to selected files (with automatic switching between already-analyzed selections).
    - **System Dependency Map:** Interactive SVG entity/relationship graph and inspector.
    - **BlindSpot Explorer:** Filterable gap list, confidence bars, status tracking (`open` / `resolved` / `dismissed`), and `.md` export.
    - **Gap-Aware Q&A:** Grounded Q&A interface with citations and missing-detail callouts.
@@ -76,9 +76,9 @@ Open **http://127.0.0.1:5173** in your browser.
 | `GET` | `/api/health` | Health, model config, and ChromaDB chunk count |
 | `GET/POST` | `/api/workspaces` | List or create workspaces |
 | `POST` | `/api/workspaces/{id}/documents/upload` | Upload & index documents |
-| `POST` | `/api/workspaces/{id}/analyze` | Run 4-stage BlindSpot Discovery |
-| `GET` | `/api/workspaces/{id}/graph` | Fetch extracted nodes and edges |
-| `GET` | `/api/workspaces/{id}/blindspots` | List detected blind spots |
+| `POST` | `/api/workspaces/{id}/analyze` | Run 4-stage BlindSpot Discovery (optional `document_ids`) |
+| `GET` | `/api/workspaces/{id}/graph` | Fetch extracted nodes and edges (optional `?document_ids=`) |
+| `GET` | `/api/workspaces/{id}/blindspots` | List detected blind spots (optional `?document_ids=`) |
 | `PATCH` | `/api/workspaces/{id}/blindspots/{gap_id}` | Update gap status (`open`/`resolved`/`dismissed`) |
-| `GET` | `/api/workspaces/{id}/export` | Download Markdown audit report |
-| `POST` | `/api/workspaces/{id}/qa` | Ask Gap-Aware Q&A |
+| `GET` | `/api/workspaces/{id}/export` | Download Markdown audit report (optional `?document_ids=`) |
+| `POST` | `/api/workspaces/{id}/qa` | Ask Gap-Aware Q&A (optional `document_ids`) |
