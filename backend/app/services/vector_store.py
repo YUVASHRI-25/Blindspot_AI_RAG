@@ -1,4 +1,4 @@
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 import chromadb
 
 from app.config import settings
@@ -59,12 +59,21 @@ class VectorStore:
         query_text: str,
         llm: GeminiClient,
         top_k: int = 6,
+        document_ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         query_embedding = llm.embed_texts([query_text])[0]
+        where_filter: Dict[str, Any] = {"workspace_id": workspace_id}
+        if document_ids:
+            where_filter = {
+                "$and": [
+                    {"workspace_id": workspace_id},
+                    {"document_id": {"$in": document_ids}},
+                ]
+            }
         results = self.collection.query(
             query_embeddings=[query_embedding],
             n_results=top_k,
-            where={"workspace_id": workspace_id},
+            where=where_filter,
             include=["documents", "metadatas", "distances"],
         )
 

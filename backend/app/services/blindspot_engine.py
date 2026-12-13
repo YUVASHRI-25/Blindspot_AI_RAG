@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -19,10 +19,21 @@ def _safe_json_loads(raw: str) -> Any:
     return json.loads(cleaned)
 
 
-def _fetch_workspace_chunks(workspace_id: str) -> List[Dict[str, Any]]:
-    """Load all stored chunks for a workspace from ChromaDB."""
+def _fetch_workspace_chunks(
+    workspace_id: str,
+    document_ids: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Load stored chunks for a workspace (optionally filtered by document_ids) from ChromaDB."""
+    where_filter: Dict[str, Any] = {"workspace_id": workspace_id}
+    if document_ids:
+        where_filter = {
+            "$and": [
+                {"workspace_id": workspace_id},
+                {"document_id": {"$in": document_ids}},
+            ]
+        }
     raw = vector_store.collection.get(
-        where={"workspace_id": workspace_id},
+        where=where_filter,
         include=["documents", "metadatas"],
     )
     items: List[Dict[str, Any]] = []
@@ -215,6 +226,7 @@ def _verify_hypothesis_with_retrieval(
     workspace_id: str,
     hypothesis: Dict[str, Any],
     llm: GeminiClient,
+    document_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any] | None:
     """Stages 3 & 4: Targeted retrieval verification + confidence scoring."""
     query = str(hypothesis.get("verification_query") or hypothesis.get("question") or "").strip()
@@ -226,6 +238,7 @@ def _verify_hypothesis_with_retrieval(
         query_text=query,
         llm=llm,
         top_k=5,
+        document_ids=document_ids,
     )
 
     max_sim = max((h["similarity"] for h in hits), default=0.0)
@@ -298,19 +311,38 @@ Return ONLY valid JSON:
     }
 
 
+def compute_selection_key(
+    db: Session,
+    workspace_id: str,
+    document_ids: Optional[List[str]] = None,
+) -> str:
+    """Return canonical sorted key for a workspace's selected document_ids."""
+    if document_ids:
+        return ",".join(sorted({d.strip() for d in document_ids if d and d.strip()}))
+    all_ids = [
+        row[0]
+        for row in db.query(DocumentRecord.id)
+        .filter(DocumentRecord.workspace_id == workspace_id)
+        .all()
+    ]
+    return ",".join(sorted(all_ids))
+
+
 def run_blindspot_analysis(
     workspace_id: str,
     db: Session,
     llm: GeminiClient,
+    document_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Run full 4-stage BlindSpot discovery and persist results in SQLite."""
     doc_count = db.query(DocumentRecord).filter(DocumentRecord.workspace_id == workspace_id).count()
     if doc_count == 0:
         raise ValueError("Upload and index at least one document before running BlindSpot analysis.")
 
-    chunks = _fetch_workspace_chunks(workspace_id)
+    selection_key = compute_selection_key(db, workspace_id, document_ids)
+    chunks = _fetch_workspace_chunks(workspace_id, document_ids=document_ids)
     if not chunks:
-        raise ValueError("No indexed chunks found in ChromaDB for this workspace.")
+        raise ValueError("No indexed chunks found for the selected document(s).")
 
     # Run all LLM + ChromaDB work BEFORE opening SQLite write transaction
     nodes, edges = _extract_graph_from_chunks(chunks, llm)
@@ -320,16 +352,27 @@ def run_blindspot_analysis(
     if hypotheses:
         with ThreadPoolExecutor(max_workers=4) as pool:
             for verified in pool.map(
-                lambda h: _verify_hypothesis_with_retrieval(workspace_id, h, llm),
+                lambda h: _verify_hypothesis_with_retrieval(
+                    workspace_id, h, llm, document_ids=document_ids
+                ),
                 hypotheses,
             ):
                 if verified:
                     verified_gaps.append(verified)
 
-    # Short atomic SQLite write transaction
-    db.query(GraphNode).filter(GraphNode.workspace_id == workspace_id).delete()
-    db.query(GraphEdge).filter(GraphEdge.workspace_id == workspace_id).delete()
-    db.query(BlindSpotRecord).filter(BlindSpotRecord.workspace_id == workspace_id).delete()
+    # Short atomic SQLite write transaction (scoped to this selection_key)
+    db.query(GraphNode).filter(
+        GraphNode.workspace_id == workspace_id,
+        GraphNode.selection_key == selection_key,
+    ).delete()
+    db.query(GraphEdge).filter(
+        GraphEdge.workspace_id == workspace_id,
+        GraphEdge.selection_key == selection_key,
+    ).delete()
+    db.query(BlindSpotRecord).filter(
+        BlindSpotRecord.workspace_id == workspace_id,
+        BlindSpotRecord.selection_key == selection_key,
+    ).delete()
     db.flush()
 
     node_rows: List[GraphNode] = []
@@ -340,6 +383,7 @@ def run_blindspot_analysis(
             node_type=n["node_type"],
             description=n["description"],
             source_doc_ids=json.dumps(n["source_doc_ids"]),
+            selection_key=selection_key,
         )
         db.add(row)
         node_rows.append(row)
@@ -353,6 +397,7 @@ def run_blindspot_analysis(
             relation=e["relation"],
             evidence=e["evidence"],
             strength=e["strength"],
+            selection_key=selection_key,
         )
         db.add(row)
         edge_rows.append(row)
@@ -371,6 +416,7 @@ def run_blindspot_analysis(
             missing_aspect=verified["missing_aspect"],
             suggested_action=verified["suggested_action"],
             status="open",
+            selection_key=selection_key,
         )
         db.add(bs)
         blindspot_rows.append(bs)

@@ -43,6 +43,7 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWsId, setActiveWsId] = useState<string | null>(null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [nodes, setNodes] = useState<GraphNodeItem[]>([]);
   const [edges, setEdges] = useState<GraphEdgeItem[]>([]);
   const [blindspots, setBlindspots] = useState<BlindSpotItem[]>([]);
@@ -83,15 +84,10 @@ export default function App() {
 
   const loadWorkspaceData = useCallback(async (wsId: string) => {
     try {
-      const [docs, graph, gaps] = await Promise.all([
-        api.listDocuments(wsId),
-        api.getGraph(wsId),
-        api.listBlindSpots(wsId),
-      ]);
+      const docs = await api.listDocuments(wsId);
+      const ids = docs.map((d) => d.id);
       setDocuments(docs);
-      setNodes(graph.nodes);
-      setEdges(graph.edges);
-      setBlindspots(gaps);
+      setSelectedDocIds(ids);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load workspace data");
     }
@@ -106,11 +102,40 @@ export default function App() {
       loadWorkspaceData(activeWsId);
     } else {
       setDocuments([]);
+      setSelectedDocIds([]);
       setNodes([]);
       setEdges([]);
       setBlindspots([]);
     }
   }, [activeWsId, loadWorkspaceData]);
+
+  useEffect(() => {
+    if (!activeWsId || selectedDocIds.length === 0) {
+      setNodes([]);
+      setEdges([]);
+      setBlindspots([]);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([
+      api.getGraph(activeWsId, selectedDocIds),
+      api.listBlindSpots(activeWsId, selectedDocIds),
+    ])
+      .then(([graph, gaps]) => {
+        if (cancelled) return;
+        setNodes(graph.nodes);
+        setEdges(graph.edges);
+        setBlindspots(gaps);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load analysis");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWsId, selectedDocIds]);
 
   const activeWorkspace = workspaces.find((w) => w.id === activeWsId) ?? null;
 
@@ -167,12 +192,24 @@ export default function App() {
     }
   };
 
+  const toggleDocSelection = (docId: string) => {
+    setSelectedDocIds((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+    );
+  };
+
+  const toggleAllDocs = () => {
+    setSelectedDocIds((prev) =>
+      prev.length === documents.length ? [] : documents.map((d) => d.id)
+    );
+  };
+
   const handleRunAnalysis = async () => {
-    if (!activeWsId || analyzing) return;
+    if (!activeWsId || analyzing || selectedDocIds.length === 0) return;
     setAnalyzing(true);
     setErrorMsg(null);
     try {
-      const res = await api.analyzeWorkspace(activeWsId);
+      const res = await api.analyzeWorkspace(activeWsId, selectedDocIds);
       setNodes(res.nodes);
       setEdges(res.edges);
       setBlindspots(res.blindspots);
@@ -402,7 +439,7 @@ export default function App() {
               </span>
               <button
                 onClick={handleRunAnalysis}
-                disabled={analyzing || documents.length === 0}
+                disabled={analyzing || documents.length === 0 || selectedDocIds.length === 0}
                 className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {analyzing ? (
@@ -413,7 +450,9 @@ export default function App() {
                 ) : (
                   <>
                     <Play className="h-3.5 w-3.5" />
-                    Discover BlindSpots
+                    {documents.length > 1
+                      ? `Discover BlindSpots (${selectedDocIds.length}/${documents.length})`
+                      : "Discover BlindSpots"}
                   </>
                 )}
               </button>
@@ -527,10 +566,15 @@ export default function App() {
 
               {/* Indexed Documents Table */}
               <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/40">
-                <div className="border-b border-slate-800 px-4 py-3">
+                <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Indexed Documents (Metadata in SQLite · Vectors in ChromaDB)
                   </h3>
+                  {documents.length > 0 && (
+                    <span className="text-[11px] text-slate-400">
+                      {selectedDocIds.length} of {documents.length} selected for analysis & Q&A
+                    </span>
+                  )}
                 </div>
                 {documents.length === 0 ? (
                   <div className="px-4 py-10 text-center text-xs text-slate-500">
@@ -540,6 +584,18 @@ export default function App() {
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-slate-800 bg-slate-950/60 text-slate-400">
                       <tr>
+                        <th className="w-10 px-4 py-2.5">
+                          <input
+                            type="checkbox"
+                            checked={
+                              documents.length > 0 &&
+                              selectedDocIds.length === documents.length
+                            }
+                            onChange={toggleAllDocs}
+                            title="Select / deselect all documents"
+                            className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                          />
+                        </th>
                         <th className="px-4 py-2.5 font-medium">File</th>
                         <th className="px-4 py-2.5 font-medium">Type</th>
                         <th className="px-4 py-2.5 font-medium">Size</th>
@@ -549,11 +605,26 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {documents.map((doc) => (
-                        <tr key={doc.id} className="hover:bg-slate-800/30">
-                          <td className="px-4 py-3 font-medium text-slate-200">
-                            {doc.filename}
-                          </td>
+                      {documents.map((doc) => {
+                        const isSelected = selectedDocIds.includes(doc.id);
+                        return (
+                          <tr
+                            key={doc.id}
+                            className={`hover:bg-slate-800/30 ${
+                              isSelected ? "bg-indigo-500/5" : ""
+                            }`}
+                          >
+                            <td className="px-4 py-3">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleDocSelection(doc.id)}
+                                className="h-3.5 w-3.5 rounded border-slate-600 bg-slate-900 text-indigo-500 focus:ring-indigo-500"
+                              />
+                            </td>
+                            <td className="px-4 py-3 font-medium text-slate-200">
+                              {doc.filename}
+                            </td>
                           <td className="px-4 py-3 font-mono text-[11px] text-slate-400">
                             {doc.file_ext}
                           </td>
@@ -579,7 +650,8 @@ export default function App() {
                             </button>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 )}
@@ -598,14 +670,14 @@ export default function App() {
               blindspots={blindspots}
               analyzing={analyzing}
               hasDocuments={documents.length > 0}
-              exportUrl={api.exportAuditUrl(activeWorkspace.id)}
+              exportUrl={api.exportAuditUrl(activeWorkspace.id, selectedDocIds)}
               onRunAnalysis={handleRunAnalysis}
               onUpdateStatus={handleUpdateBlindSpotStatus}
             />
           ) : (
             <GapAwareQA
-              hasDocuments={documents.length > 0}
-              onAsk={(q) => api.askQuestion(activeWorkspace.id, q)}
+              hasDocuments={documents.length > 0 && selectedDocIds.length > 0}
+              onAsk={(q) => api.askQuestion(activeWorkspace.id, q, selectedDocIds)}
             />
           )}
         </div>

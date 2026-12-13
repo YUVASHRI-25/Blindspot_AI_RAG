@@ -82,16 +82,34 @@ export const api = {
       { method: "DELETE" }
     ),
 
-  analyzeWorkspace: (workspaceId: string) =>
+  analyzeWorkspace: (workspaceId: string, documentIds?: string[]) =>
     request<AnalyzeResponse>(`/api/workspaces/${workspaceId}/analyze`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(
+        documentIds && documentIds.length > 0
+          ? { document_ids: documentIds }
+          : {}
+      ),
     }),
 
-  getGraph: (workspaceId: string) =>
-    request<GraphResponse>(`/api/workspaces/${workspaceId}/graph`),
+  getGraph: (workspaceId: string, documentIds?: string[]) => {
+    const qs =
+      documentIds && documentIds.length > 0
+        ? `?document_ids=${encodeURIComponent(documentIds.join(","))}`
+        : "";
+    return request<GraphResponse>(`/api/workspaces/${workspaceId}/graph${qs}`);
+  },
 
-  listBlindSpots: (workspaceId: string) =>
-    request<BlindSpotItem[]>(`/api/workspaces/${workspaceId}/blindspots`),
+  listBlindSpots: (workspaceId: string, documentIds?: string[]) => {
+    const qs =
+      documentIds && documentIds.length > 0
+        ? `?document_ids=${encodeURIComponent(documentIds.join(","))}`
+        : "";
+    return request<BlindSpotItem[]>(
+      `/api/workspaces/${workspaceId}/blindspots${qs}`
+    );
+  },
 
   updateBlindSpotStatus: (
     workspaceId: string,
@@ -107,13 +125,22 @@ export const api = {
       }
     ),
 
-  askQuestion: (workspaceId: string, question: string) =>
+  askQuestion: (workspaceId: string, question: string, documentIds?: string[]) =>
     request<QAResponse>(`/api/workspaces/${workspaceId}/qa`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify(
+        documentIds && documentIds.length > 0
+          ? { question, document_ids: documentIds }
+          : { question }
+      ),
     }),
 
-  exportAuditUrl: (workspaceId: string) =>
-    `${API_BASE}/api/workspaces/${workspaceId}/export`,
+  exportAuditUrl: (workspaceId: string, documentIds?: string[]) => {
+    const qs =
+      documentIds && documentIds.length > 0
+        ? `?document_ids=${encodeURIComponent(documentIds.join(","))}`
+        : "";
+    return `${API_BASE}/api/workspaces/${workspaceId}/export${qs}`;
+  },
 };

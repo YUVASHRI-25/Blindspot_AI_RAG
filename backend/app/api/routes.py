@@ -2,7 +2,7 @@ import hashlib
 from pathlib import Path
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import BlindSpotRecord, DocumentRecord, GraphEdge, GraphNode, Workspace, get_db
 from app.schemas import (
+    AnalyzeRequest,
     AnalyzeResponse,
     BlindSpotOut,
     BlindSpotStatusUpdate,
@@ -23,7 +24,7 @@ from app.schemas import (
     WorkspaceCreate,
     WorkspaceOut,
 )
-from app.services.blindspot_engine import run_blindspot_analysis
+from app.services.blindspot_engine import compute_selection_key, run_blindspot_analysis
 from app.services.llm import GeminiClient
 from app.services.parser import chunk_sections, parse_document
 from app.services.qa_service import answer_with_gap_awareness
@@ -230,6 +231,7 @@ def delete_document(workspace_id: str, document_id: str, db: Session = Depends(g
 @router.post("/workspaces/{workspace_id}/analyze", response_model=AnalyzeResponse)
 def analyze_workspace(
     workspace_id: str,
+    payload: Optional[AnalyzeRequest] = Body(default=None),
     x_gemini_api_key: Optional[str] = Header(default=None),
     x_gemini_model: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
@@ -237,7 +239,13 @@ def analyze_workspace(
     _get_workspace_or_404(db, workspace_id)
     try:
         llm = GeminiClient(api_key=x_gemini_api_key, model=x_gemini_model)
-        result = run_blindspot_analysis(workspace_id=workspace_id, db=db, llm=llm)
+        doc_ids = payload.document_ids if payload and payload.document_ids else None
+        result = run_blindspot_analysis(
+            workspace_id=workspace_id,
+            db=db,
+            llm=llm,
+            document_ids=doc_ids,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -252,20 +260,54 @@ def analyze_workspace(
     )
 
 
+def _parse_doc_ids(document_ids: Optional[str]) -> Optional[List[str]]:
+    if not document_ids:
+        return None
+    ids = [d.strip() for d in document_ids.split(",") if d.strip()]
+    return ids or None
+
+
 @router.get("/workspaces/{workspace_id}/graph", response_model=GraphResponse)
-def get_workspace_graph(workspace_id: str, db: Session = Depends(get_db)):
+def get_workspace_graph(
+    workspace_id: str,
+    document_ids: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
     _get_workspace_or_404(db, workspace_id)
-    nodes = db.query(GraphNode).filter(GraphNode.workspace_id == workspace_id).all()
-    edges = db.query(GraphEdge).filter(GraphEdge.workspace_id == workspace_id).all()
+    selection_key = compute_selection_key(db, workspace_id, _parse_doc_ids(document_ids))
+    nodes = (
+        db.query(GraphNode)
+        .filter(
+            GraphNode.workspace_id == workspace_id,
+            GraphNode.selection_key == selection_key,
+        )
+        .all()
+    )
+    edges = (
+        db.query(GraphEdge)
+        .filter(
+            GraphEdge.workspace_id == workspace_id,
+            GraphEdge.selection_key == selection_key,
+        )
+        .all()
+    )
     return GraphResponse(workspace_id=workspace_id, nodes=nodes, edges=edges)
 
 
 @router.get("/workspaces/{workspace_id}/blindspots", response_model=List[BlindSpotOut])
-def list_blindspots(workspace_id: str, db: Session = Depends(get_db)):
+def list_blindspots(
+    workspace_id: str,
+    document_ids: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
     _get_workspace_or_404(db, workspace_id)
+    selection_key = compute_selection_key(db, workspace_id, _parse_doc_ids(document_ids))
     return (
         db.query(BlindSpotRecord)
-        .filter(BlindSpotRecord.workspace_id == workspace_id)
+        .filter(
+            BlindSpotRecord.workspace_id == workspace_id,
+            BlindSpotRecord.selection_key == selection_key,
+        )
         .order_by(BlindSpotRecord.confidence.desc())
         .all()
     )
@@ -296,13 +338,35 @@ def update_blindspot_status(
 
 
 @router.get("/workspaces/{workspace_id}/export", response_class=PlainTextResponse)
-def export_audit_report(workspace_id: str, db: Session = Depends(get_db)):
+def export_audit_report(
+    workspace_id: str,
+    document_ids: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
     ws = _get_workspace_or_404(db, workspace_id)
-    nodes = db.query(GraphNode).filter(GraphNode.workspace_id == workspace_id).all()
-    edges = db.query(GraphEdge).filter(GraphEdge.workspace_id == workspace_id).all()
+    selection_key = compute_selection_key(db, workspace_id, _parse_doc_ids(document_ids))
+    nodes = (
+        db.query(GraphNode)
+        .filter(
+            GraphNode.workspace_id == workspace_id,
+            GraphNode.selection_key == selection_key,
+        )
+        .all()
+    )
+    edges = (
+        db.query(GraphEdge)
+        .filter(
+            GraphEdge.workspace_id == workspace_id,
+            GraphEdge.selection_key == selection_key,
+        )
+        .all()
+    )
     gaps = (
         db.query(BlindSpotRecord)
-        .filter(BlindSpotRecord.workspace_id == workspace_id)
+        .filter(
+            BlindSpotRecord.workspace_id == workspace_id,
+            BlindSpotRecord.selection_key == selection_key,
+        )
         .order_by(BlindSpotRecord.confidence.desc())
         .all()
     )
@@ -358,6 +422,7 @@ def ask_gap_aware_qa(
             question=payload.question,
             db=db,
             llm=llm,
+            document_ids=payload.document_ids or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
@@ -89,6 +90,7 @@ class GraphNode(Base):
     node_type = Column(String(64), nullable=False, default="component")
     description = Column(Text, default="")
     source_doc_ids = Column(Text, default="[]")
+    selection_key = Column(Text, nullable=False, default="", index=True)
 
     workspace = relationship("Workspace", back_populates="nodes")
 
@@ -105,6 +107,7 @@ class GraphEdge(Base):
     relation = Column(String(120), nullable=False)
     evidence = Column(Text, default="")
     strength = Column(Float, default=1.0)
+    selection_key = Column(Text, nullable=False, default="", index=True)
 
     workspace = relationship("Workspace", back_populates="edges")
 
@@ -126,6 +129,7 @@ class BlindSpotRecord(Base):
     missing_aspect = Column(Text, default="")
     suggested_action = Column(Text, default="")
     status = Column(String(32), nullable=False, default="open")
+    selection_key = Column(Text, nullable=False, default="", index=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow, nullable=False)
 
     workspace = relationship("Workspace", back_populates="blindspots")
@@ -133,6 +137,11 @@ class BlindSpotRecord(Base):
 
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        for table in ("graph_nodes", "graph_edges", "blindspots"):
+            cols = [row[1] for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()]
+            if "selection_key" not in cols:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN selection_key TEXT NOT NULL DEFAULT ''"))
 
 
 def get_db():

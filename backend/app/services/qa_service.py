@@ -1,6 +1,6 @@
 import json
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,7 @@ def answer_with_gap_awareness(
     question: str,
     db: Session,
     llm: GeminiClient,
+    document_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Answer a question from ChromaDB while explicitly surfacing missing knowledge/blind spots."""
     hits = vector_store.query_workspace(
@@ -29,6 +30,7 @@ def answer_with_gap_awareness(
         query_text=question,
         llm=llm,
         top_k=6,
+        document_ids=document_ids,
     )
 
     open_gaps = (

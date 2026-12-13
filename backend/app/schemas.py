@@ -107,6 +107,10 @@ class BlindSpotStatusUpdate(BaseModel):
     status: str = Field(..., pattern="^(open|resolved|dismissed)$")
 
 
+class AnalyzeRequest(BaseModel):
+    document_ids: Optional[List[str]] = None
+
+
 class AnalyzeResponse(BaseModel):
     workspace_id: str
     node_count: int
@@ -119,6 +123,7 @@ class AnalyzeResponse(BaseModel):
 
 class QARequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=2000)
+    document_ids: Optional[List[str]] = None
 
 
 class CitationOut(BaseModel):
